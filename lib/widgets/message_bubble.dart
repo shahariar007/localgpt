@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -51,12 +53,40 @@ class MessageBubble extends StatelessWidget {
                   bottomRight: Radius.circular(isUser ? 6 : 18),
                 ),
               ),
-              child: SelectableText(
-                message.text,
-                style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                      color: textColor,
-                      height: 1.35,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (message.hasImage) ...[
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: Image.file(
+                        File(message.imagePath!),
+                        width: double.infinity,
+                        height: 180,
+                        fit: BoxFit.cover,
+                        errorBuilder: (context, error, stackTrace) {
+                          return Container(
+                            height: 80,
+                            alignment: Alignment.center,
+                            child: Text(
+                              'Image unavailable',
+                              style: TextStyle(color: textColor),
+                            ),
+                          );
+                        },
+                      ),
                     ),
+                    if (message.text.isNotEmpty) const SizedBox(height: 10),
+                  ],
+                  if (message.text.isNotEmpty)
+                    SelectableText(
+                      message.text,
+                      style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                            color: textColor,
+                            height: 1.35,
+                          ),
+                    ),
+                ],
               ),
             ),
             Padding(
@@ -71,12 +101,14 @@ class MessageBubble extends StatelessWidget {
                   IconButton(
                     tooltip: 'Copy',
                     visualDensity: VisualDensity.compact,
-                    onPressed: () async {
-                      await Clipboard.setData(
-                        ClipboardData(text: message.text),
-                      );
-                      onCopy?.call();
-                    },
+                    onPressed: message.text.isEmpty
+                        ? null
+                        : () async {
+                            await Clipboard.setData(
+                              ClipboardData(text: message.text),
+                            );
+                            onCopy?.call();
+                          },
                     icon: Icon(
                       Icons.copy_rounded,
                       size: 18,

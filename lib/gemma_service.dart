@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-/// Flutter bridge to the on-device Gemma LiteRT-LM engine (Kotlin).
+/// Flutter bridge to the on-device Gemma MediaPipe GenAI engine (Kotlin).
 class GemmaService {
   GemmaService();
 
@@ -23,7 +23,7 @@ class GemmaService {
 
   bool get isInitialized => _initialized;
 
-  /// Asks Kotlin to stream-copy the bundled model (if needed) and load LiteRT-LM.
+  /// Asks Kotlin to stream-copy the bundled model (if needed) and load the engine.
   Future<void> initialize({
     void Function(double progress)? onCopyProgress,
   }) async {
@@ -63,14 +63,17 @@ class GemmaService {
     }
   }
 
-  /// Generates a local model reply for [prompt] inside the active multi-turn session.
-  Future<String> generate(String prompt) async {
+  /// Generates a local model reply. Pass [imagePath] for multimodal vision.
+  Future<String> generate(String prompt, {String? imagePath}) async {
     _ensureInitialized();
 
     try {
       final response = await _channel.invokeMethod<String>(
         'generate',
-        <String, dynamic>{'prompt': prompt},
+        <String, dynamic>{
+          'prompt': prompt,
+          if (imagePath != null && imagePath.isNotEmpty) 'imagePath': imagePath,
+        },
       );
 
       final text = response?.trim() ?? '';

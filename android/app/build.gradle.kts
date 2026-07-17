@@ -71,5 +71,7 @@ flutter {
 dependencies {
     // Official Google AI Edge runtime for Gemma `.task` models (LiteRT under the hood).
     implementation("com.google.mediapipe:tasks-genai:0.10.27")
+    // Provides BitmapImageBuilder / MPImage for Gemma 3n vision multimodal input.
+    implementation("com.google.mediapipe:tasks-core:0.10.26")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
 }

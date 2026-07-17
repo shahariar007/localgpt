@@ -1,4 +1,11 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'package:speech_to_text/speech_to_text.dart';
 
 import 'gemma_service.dart';
 import 'message.dart';
@@ -19,21 +26,28 @@ class _ChatPageState extends State<ChatPage> {
   final TextEditingController _inputController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   final List<ChatMessage> _messages = <ChatMessage>[];
+  final ImagePicker _imagePicker = ImagePicker();
+  final SpeechToText _speech = SpeechToText();
 
   bool _isModelReady = false;
   bool _isInitializing = true;
   bool _isGenerating = false;
+  bool _isListening = false;
+  bool _speechReady = false;
   double _copyProgress = 0;
   String? _initError;
+  String? _pendingImagePath;
 
   @override
   void initState() {
     super.initState();
     _bootstrap();
+    _initSpeech();
   }
 
   @override
   void dispose() {
+    _speech.stop();
     _inputController.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -80,27 +94,64 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
+  Future<void> _initSpeech() async {
+    final available = await _speech.initialize(
+      onError: (error) {
+        if (!mounted) {
+          return;
+        }
+        setState(() => _isListening = false);
+        _showSnackBar('Voice error: ${error.errorMsg}');
+      },
+      onStatus: (status) {
+        if (!mounted) {
+          return;
+        }
+        if (status == 'done' || status == 'notListening') {
+          setState(() => _isListening = false);
+        }
+      },
+    );
+    if (mounted) {
+      setState(() => _speechReady = available);
+    }
+  }
+
   Future<void> _sendMessage() async {
+    if (_isListening) {
+      await _speech.stop();
+      setState(() => _isListening = false);
+    }
+
     final text = _inputController.text.trim();
-    if (text.isEmpty || !_isModelReady || _isGenerating) {
+    final imagePath = _pendingImagePath;
+
+    if ((text.isEmpty && imagePath == null) || !_isModelReady || _isGenerating) {
       return;
     }
+
+    final prompt = text.isEmpty ? 'Describe this image in detail.' : text;
 
     final userMessage = ChatMessage(
       id: 'u-${DateTime.now().microsecondsSinceEpoch}',
       role: MessageRole.user,
-      text: text,
+      text: text.isEmpty ? '📷 Image' : text,
+      imagePath: imagePath,
     );
 
     setState(() {
       _messages.add(userMessage);
       _isGenerating = true;
+      _pendingImagePath = null;
     });
     _inputController.clear();
     _scrollToBottom();
 
     try {
-      final reply = await widget.gemmaService.generate(text);
+      final reply = await widget.gemmaService.generate(
+        prompt,
+        imagePath: imagePath,
+      );
       if (!mounted) {
         return;
       }
@@ -128,6 +179,137 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
+  Future<void> _pickImage() async {
+    if (!_isModelReady || _isGenerating) {
+      return;
+    }
+
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      builder: (context) {
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.photo_library_outlined),
+                title: const Text('Gallery'),
+                onTap: () => Navigator.pop(context, ImageSource.gallery),
+              ),
+              ListTile(
+                leading: const Icon(Icons.photo_camera_outlined),
+                title: const Text('Camera'),
+                onTap: () => Navigator.pop(context, ImageSource.camera),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+
+    if (source == null || !mounted) {
+      return;
+    }
+
+    if (source == ImageSource.camera) {
+      final cameraStatus = await Permission.camera.request();
+      if (!cameraStatus.isGranted) {
+        _showSnackBar('Camera permission is required');
+        return;
+      }
+    }
+
+    try {
+      final picked = await _imagePicker.pickImage(
+        source: source,
+        maxWidth: 1280,
+        maxHeight: 1280,
+        imageQuality: 85,
+      );
+      if (picked == null || !mounted) {
+        return;
+      }
+
+      final savedPath = await _persistPickedImage(picked);
+      setState(() => _pendingImagePath = savedPath);
+    } catch (error) {
+      _showErrorDialog(
+        title: 'Image pick failed',
+        message: error.toString(),
+      );
+    }
+  }
+
+  Future<String> _persistPickedImage(XFile picked) async {
+    final supportDir = await getApplicationSupportDirectory();
+    final imagesDir = Directory(p.join(supportDir.path, 'chat_images'));
+    if (!await imagesDir.exists()) {
+      await imagesDir.create(recursive: true);
+    }
+
+    final extension = p.extension(picked.path).isEmpty
+        ? '.jpg'
+        : p.extension(picked.path);
+    final target = File(
+      p.join(
+        imagesDir.path,
+        'img_${DateTime.now().microsecondsSinceEpoch}$extension',
+      ),
+    );
+    await File(picked.path).copy(target.path);
+    return target.path;
+  }
+
+  Future<void> _toggleListening() async {
+    if (_isGenerating || !_isModelReady) {
+      return;
+    }
+
+    if (_isListening) {
+      await _speech.stop();
+      setState(() => _isListening = false);
+      return;
+    }
+
+    final micStatus = await Permission.microphone.request();
+    if (!micStatus.isGranted) {
+      _showSnackBar('Microphone permission is required for voice input');
+      return;
+    }
+
+    if (!_speechReady) {
+      await _initSpeech();
+    }
+    if (!_speechReady) {
+      _showSnackBar('Speech recognition is not available on this device');
+      return;
+    }
+
+    setState(() => _isListening = true);
+
+    await _speech.listen(
+      onResult: (result) {
+        if (!mounted) {
+          return;
+        }
+        _inputController.value = TextEditingValue(
+          text: result.recognizedWords,
+          selection: TextSelection.collapsed(
+            offset: result.recognizedWords.length,
+          ),
+        );
+        if (result.finalResult) {
+          setState(() => _isListening = false);
+        }
+      },
+      listenOptions: SpeechListenOptions(
+        listenMode: ListenMode.confirmation,
+        partialResults: true,
+        cancelOnError: true,
+      ),
+    );
+  }
+
   Future<void> _regenerateLast() async {
     if (_isGenerating || !_isModelReady || _messages.isEmpty) {
       return;
@@ -141,12 +323,11 @@ class _ChatPageState extends State<ChatPage> {
     }
 
     final historyForReplay = _messages.sublist(0, lastAssistantIndex);
-    final userPrompts = historyForReplay
+    final userTurns = historyForReplay
         .where((message) => message.isUser)
-        .map((message) => message.text)
         .toList(growable: false);
 
-    if (userPrompts.isEmpty) {
+    if (userTurns.isEmpty) {
       return;
     }
 
@@ -159,12 +340,25 @@ class _ChatPageState extends State<ChatPage> {
     try {
       await widget.gemmaService.resetChat();
 
-      // Replay earlier user turns so native context matches the UI history.
-      for (var i = 0; i < userPrompts.length - 1; i++) {
-        await widget.gemmaService.generate(userPrompts[i]);
+      for (var i = 0; i < userTurns.length - 1; i++) {
+        final turn = userTurns[i];
+        final prompt = turn.text == '📷 Image'
+            ? 'Describe this image in detail.'
+            : turn.text;
+        await widget.gemmaService.generate(
+          prompt,
+          imagePath: turn.imagePath,
+        );
       }
 
-      final reply = await widget.gemmaService.generate(userPrompts.last);
+      final last = userTurns.last;
+      final lastPrompt = last.text == '📷 Image'
+          ? 'Describe this image in detail.'
+          : last.text;
+      final reply = await widget.gemmaService.generate(
+        lastPrompt,
+        imagePath: last.imagePath,
+      );
 
       if (!mounted) {
         return;
@@ -228,7 +422,10 @@ class _ChatPageState extends State<ChatPage> {
       if (_isModelReady) {
         await widget.gemmaService.resetChat();
       }
-      setState(() => _messages.clear());
+      setState(() {
+        _messages.clear();
+        _pendingImagePath = null;
+      });
       _showSnackBar('Chat cleared');
     } catch (error) {
       _showErrorDialog(
@@ -316,6 +513,11 @@ class _ChatPageState extends State<ChatPage> {
             controller: _inputController,
             enabled: _isModelReady && _initError == null,
             isBusy: _isGenerating,
+            isListening: _isListening,
+            attachedImagePath: _pendingImagePath,
+            onClearImage: () => setState(() => _pendingImagePath = null),
+            onPickImage: _pickImage,
+            onToggleListening: _toggleListening,
             onSend: _sendMessage,
           ),
         ],
@@ -395,7 +597,7 @@ class _ChatPageState extends State<ChatPage> {
               ),
               const SizedBox(height: 8),
               Text(
-                'Your conversation stays on this device. No internet required.',
+                'Type, speak, or attach an image. Everything stays on this device.',
                 style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                       color: colorScheme.onSurfaceVariant,
                     ),

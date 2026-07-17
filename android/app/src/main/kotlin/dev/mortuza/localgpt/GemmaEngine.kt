@@ -1,7 +1,10 @@
 package dev.mortuza.localgpt
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.util.Log
+import com.google.mediapipe.framework.image.BitmapImageBuilder
+import com.google.mediapipe.tasks.genai.llminference.GraphOptions
 import com.google.mediapipe.tasks.genai.llminference.LlmInference
 import com.google.mediapipe.tasks.genai.llminference.LlmInferenceSession
 import java.io.File
@@ -12,8 +15,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * On-device Gemma 3n engine for `.task` models via Google AI Edge
  * MediaPipe GenAI (LiteRT runtime under the hood).
  *
- * Loads the model once, reuses an [LlmInferenceSession] for multi-turn chat,
- * and generates real local responses.
+ * Supports text and image multimodal prompts. Loads the model once and
+ * reuses an [LlmInferenceSession] for multi-turn chat.
  */
 class GemmaEngine(private val context: Context) {
 
@@ -24,6 +27,7 @@ class GemmaEngine(private val context: Context) {
             "flutter_assets/assets/models/$MODEL_FILE_NAME"
         private const val MAX_TOKENS = 2048
         private const val MAX_TOP_K = 64
+        private const val MAX_NUM_IMAGES = 5
         private const val TOP_K = 40
         private const val TOP_P = 0.95f
         private const val TEMPERATURE = 0.8f
@@ -47,10 +51,6 @@ class GemmaEngine(private val context: Context) {
     val isReady: Boolean
         get() = initialized.get() && llmInference != null && session != null
 
-    /**
-     * Resolves the model on disk (streaming-copy from Flutter assets if needed),
-     * then initializes the inference engine once.
-     */
     fun initialize(
         modelPath: String? = null,
         onProgress: ((Double) -> Unit)? = null,
@@ -79,8 +79,7 @@ class GemmaEngine(private val context: Context) {
                 "Initializing GenAI engine from $resolvedPath (${modelFile.length()} bytes)",
             )
 
-            // CPU first: GPU often loads OK then fails on invoke with Status 13
-            // ("Failed to invoke the compiled model") on many devices.
+            // CPU first for text reliability; GPU is tried next (often needed for vision).
             val backends = listOf(
                 LlmInference.Backend.CPU to "CPU",
                 LlmInference.Backend.GPU to "GPU",
@@ -115,31 +114,42 @@ class GemmaEngine(private val context: Context) {
     }
 
     /**
-     * Sends [prompt] in the current multi-turn session and returns the model text.
+     * Generates a reply. When [imagePath] is set, the image is attached for
+     * Gemma 3n vision multimodal inference.
      */
-    fun generate(prompt: String): String {
-        val trimmed = prompt.trim()
-        require(trimmed.isNotEmpty()) { "Prompt must not be empty." }
+    fun generate(prompt: String, imagePath: String? = null): String {
+        val trimmed = prompt.trim().ifEmpty {
+            if (imagePath.isNullOrBlank()) {
+                ""
+            } else {
+                "Describe this image in detail."
+            }
+        }
+        require(trimmed.isNotEmpty() || !imagePath.isNullOrBlank()) {
+            "Prompt or image is required."
+        }
 
         synchronized(lock) {
             check(isReady) { "Gemma engine is not initialized. Call initialize first." }
 
             return try {
-                generateOnCurrentSession(trimmed)
+                generateOnCurrentSession(trimmed, imagePath)
             } catch (error: Throwable) {
-                // Recover from GPU invoke failures by recreating on CPU once.
-                if (activeBackend == LlmInference.Backend.GPU && isInvokeFailure(error)) {
-                    Log.w(TAG, "GPU invoke failed; recreating engine on CPU", error)
-                    val path = loadedModelPath
-                        ?: throw IllegalStateException("Model path missing during GPU→CPU fallback.")
-                    closeInternal()
-                    val inference = createInference(path, LlmInference.Backend.CPU)
-                    llmInference = inference
-                    session = createSession(inference)
-                    activeBackend = LlmInference.Backend.CPU
-                    loadedModelPath = path
-                    initialized.set(true)
-                    generateOnCurrentSession(trimmed)
+                if (shouldFallbackToGpu(error, imagePath) ||
+                    (activeBackend == LlmInference.Backend.GPU && isInvokeFailure(error))
+                ) {
+                    val targetBackend = when {
+                        !imagePath.isNullOrBlank() &&
+                            activeBackend != LlmInference.Backend.GPU -> LlmInference.Backend.GPU
+                        else -> LlmInference.Backend.CPU
+                    }
+                    Log.w(
+                        TAG,
+                        "Retrying generation on $targetBackend after: ${error.message}",
+                        error,
+                    )
+                    recreateEngine(targetBackend)
+                    generateOnCurrentSession(trimmed, imagePath)
                 } else {
                     throw error
                 }
@@ -147,9 +157,6 @@ class GemmaEngine(private val context: Context) {
         }
     }
 
-    /**
-     * Clears multi-turn history while keeping the loaded model in memory.
-     */
     fun resetChat() {
         synchronized(lock) {
             check(initialized.get() && llmInference != null) {
@@ -168,20 +175,63 @@ class GemmaEngine(private val context: Context) {
         }
     }
 
-    private fun generateOnCurrentSession(prompt: String): String {
+    private fun generateOnCurrentSession(prompt: String, imagePath: String?): String {
         val activeSession = session
             ?: throw IllegalStateException("Session is not available.")
 
-        Log.i(TAG, "Generating response (${prompt.length} chars) on $activeBackend")
-        activeSession.addQueryChunk(prompt)
-        val text = activeSession.generateResponse().trim()
+        Log.i(
+            TAG,
+            "Generating response (prompt=${prompt.length} chars, image=${imagePath != null}) on $activeBackend",
+        )
 
+        if (!imagePath.isNullOrBlank()) {
+            val imageFile = File(imagePath)
+            require(imageFile.exists()) { "Image file not found: $imagePath" }
+
+            val bitmap = BitmapFactory.decodeFile(imagePath)
+                ?: throw IllegalStateException("Unable to decode image at $imagePath")
+
+            val mpImage = BitmapImageBuilder(bitmap).build()
+            activeSession.addQueryChunk(prompt)
+            activeSession.addImage(mpImage)
+        } else {
+            activeSession.addQueryChunk(prompt)
+        }
+
+        val text = activeSession.generateResponse().trim()
         if (text.isBlank()) {
             throw IllegalStateException("Model returned an empty response.")
         }
 
         Log.i(TAG, "Generated ${text.length} characters")
         return text
+    }
+
+    private fun recreateEngine(backend: LlmInference.Backend) {
+        val path = loadedModelPath
+            ?: throw IllegalStateException("Model path missing during backend switch.")
+        closeInternal()
+        val inference = createInference(path, backend)
+        llmInference = inference
+        session = createSession(inference)
+        activeBackend = backend
+        loadedModelPath = path
+        initialized.set(true)
+    }
+
+    private fun shouldFallbackToGpu(error: Throwable, imagePath: String?): Boolean {
+        if (imagePath.isNullOrBlank()) {
+            return false
+        }
+        if (activeBackend == LlmInference.Backend.GPU) {
+            return false
+        }
+        val message = (error.message.orEmpty() + " " + (error.cause?.message.orEmpty())).lowercase()
+        return message.contains("vision") ||
+            message.contains("image") ||
+            message.contains("modality") ||
+            message.contains("failed to invoke") ||
+            message.contains("not enabled")
     }
 
     private fun createInference(
@@ -192,6 +242,7 @@ class GemmaEngine(private val context: Context) {
             .setModelPath(modelPath)
             .setMaxTokens(MAX_TOKENS)
             .setMaxTopK(MAX_TOP_K)
+            .setMaxNumImages(MAX_NUM_IMAGES)
             .setPreferredBackend(backend)
             .build()
         return LlmInference.createFromOptions(context, options)
@@ -202,6 +253,11 @@ class GemmaEngine(private val context: Context) {
             .setTemperature(TEMPERATURE)
             .setTopK(TOP_K)
             .setTopP(TOP_P)
+            .setGraphOptions(
+                GraphOptions.builder()
+                    .setEnableVisionModality(true)
+                    .build(),
+            )
             .build()
         return LlmInferenceSession.createFromOptions(inference, sessionOptions)
     }

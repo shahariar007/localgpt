@@ -77,15 +77,20 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun handleGenerate(call: MethodCall, result: MethodChannel.Result) {
-        val prompt = call.argument<String>("prompt")
-        if (prompt.isNullOrBlank()) {
-            result.error("invalid_args", "prompt is required", null)
+        val prompt = call.argument<String>("prompt").orEmpty()
+        val imagePath = call.argument<String>("imagePath")
+
+        if (prompt.isBlank() && imagePath.isNullOrBlank()) {
+            result.error("invalid_args", "prompt or imagePath is required", null)
             return
         }
 
         worker.execute {
             try {
-                val response = gemmaEngine.generate(prompt)
+                val response = gemmaEngine.generate(
+                    prompt = prompt,
+                    imagePath = imagePath,
+                )
                 postSuccess(result, response)
             } catch (error: Throwable) {
                 postError(
