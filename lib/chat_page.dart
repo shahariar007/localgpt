@@ -29,19 +29,16 @@ class _ChatPageState extends State<ChatPage> {
   final ImagePicker _imagePicker = ImagePicker();
   final SpeechToText _speech = SpeechToText();
 
-  bool _isModelReady = false;
-  bool _isInitializing = true;
+  bool _isModelReady = true;
   bool _isGenerating = false;
   bool _isListening = false;
   bool _speechReady = false;
-  double _copyProgress = 0;
-  String? _initError;
   String? _pendingImagePath;
 
   @override
   void initState() {
     super.initState();
-    _bootstrap();
+    _isModelReady = widget.gemmaService.isInitialized;
     _initSpeech();
   }
 
@@ -51,47 +48,6 @@ class _ChatPageState extends State<ChatPage> {
     _inputController.dispose();
     _scrollController.dispose();
     super.dispose();
-  }
-
-  Future<void> _bootstrap() async {
-    setState(() {
-      _isInitializing = true;
-      _initError = null;
-      _copyProgress = 0;
-    });
-
-    try {
-      await widget.gemmaService.initialize(
-        onCopyProgress: (progress) {
-          if (!mounted) {
-            return;
-          }
-          setState(() => _copyProgress = progress);
-        },
-      );
-
-      if (!mounted) {
-        return;
-      }
-
-      setState(() {
-        _isModelReady = true;
-        _isInitializing = false;
-      });
-    } catch (error) {
-      if (!mounted) {
-        return;
-      }
-      setState(() {
-        _isInitializing = false;
-        _isModelReady = false;
-        _initError = error.toString();
-      });
-      _showErrorDialog(
-        title: 'Model load failed',
-        message: error.toString(),
-      );
-    }
   }
 
   Future<void> _initSpeech() async {
@@ -473,14 +429,6 @@ class _ChatPageState extends State<ChatPage> {
               onPressed: () => Navigator.of(context).pop(),
               child: const Text('OK'),
             ),
-            if (_initError != null)
-              FilledButton(
-                onPressed: () {
-                  Navigator.of(context).pop();
-                  _bootstrap();
-                },
-                child: const Text('Retry'),
-              ),
           ],
         );
       },
@@ -505,13 +453,10 @@ class _ChatPageState extends State<ChatPage> {
       ),
       body: Column(
         children: [
-          if (_isInitializing) _buildLoadingBanner(colorScheme),
-          if (!_isInitializing && _initError != null)
-            _buildErrorBanner(colorScheme),
           Expanded(child: _buildMessageList(colorScheme)),
           ChatInputBar(
             controller: _inputController,
-            enabled: _isModelReady && _initError == null,
+            enabled: _isModelReady,
             isBusy: _isGenerating,
             isListening: _isListening,
             attachedImagePath: _pendingImagePath,
@@ -521,57 +466,6 @@ class _ChatPageState extends State<ChatPage> {
             onSend: _sendMessage,
           ),
         ],
-      ),
-    );
-  }
-
-  Widget _buildLoadingBanner(ColorScheme colorScheme) {
-    final percent = (_copyProgress * 100).clamp(0, 100).toStringAsFixed(0);
-
-    return Material(
-      color: colorScheme.surfaceContainerHighest,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              _copyProgress > 0 && _copyProgress < 1
-                  ? 'Preparing Gemma model… $percent%'
-                  : 'Loading Gemma 3n on device…',
-              style: Theme.of(context).textTheme.bodyMedium,
-            ),
-            const SizedBox(height: 10),
-            LinearProgressIndicator(
-              value: _copyProgress > 0 && _copyProgress < 1
-                  ? _copyProgress
-                  : null,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildErrorBanner(ColorScheme colorScheme) {
-    return Material(
-      color: colorScheme.errorContainer,
-      child: ListTile(
-        leading: Icon(Icons.error_outline, color: colorScheme.onErrorContainer),
-        title: Text(
-          'Model not ready',
-          style: TextStyle(color: colorScheme.onErrorContainer),
-        ),
-        subtitle: Text(
-          _initError ?? 'Unknown error',
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(color: colorScheme.onErrorContainer),
-        ),
-        trailing: TextButton(
-          onPressed: _bootstrap,
-          child: const Text('Retry'),
-        ),
       ),
     );
   }

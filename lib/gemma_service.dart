@@ -15,16 +15,14 @@ class GemmaService {
     'dev.mortuza.localgpt/gemma_progress',
   );
 
-  static const String assetModelPath =
-      'assets/models/gemma-3n-E2B-it-int4.task';
-
   bool _initialized = false;
   StreamSubscription<dynamic>? _progressSubscription;
 
   bool get isInitialized => _initialized;
 
-  /// Asks Kotlin to stream-copy the bundled model (if needed) and load the engine.
+  /// Loads the engine from a downloaded [modelPath] on disk.
   Future<void> initialize({
+    required String modelPath,
     void Function(double progress)? onCopyProgress,
   }) async {
     if (_initialized) {
@@ -48,7 +46,9 @@ class GemmaService {
     );
 
     try {
-      await _channel.invokeMethod<String>('initialize');
+      await _channel.invokeMethod<String>('initialize', <String, dynamic>{
+        'modelPath': modelPath,
+      });
       _initialized = true;
       onCopyProgress?.call(1);
     } on PlatformException catch (error) {

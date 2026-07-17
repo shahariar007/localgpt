@@ -8,7 +8,6 @@ import com.google.mediapipe.tasks.genai.llminference.GraphOptions
 import com.google.mediapipe.tasks.genai.llminference.LlmInference
 import com.google.mediapipe.tasks.genai.llminference.LlmInferenceSession
 import java.io.File
-import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -22,9 +21,7 @@ class GemmaEngine(private val context: Context) {
 
     companion object {
         private const val TAG = "GemmaEngine"
-        private const val MODEL_FILE_NAME = "gemma-3n-E2B-it-int4.task"
-        private const val FLUTTER_ASSET_PATH =
-            "flutter_assets/assets/models/$MODEL_FILE_NAME"
+        private const val MODEL_FILE_NAME = "gemma.task"
         private const val MAX_TOKENS = 2048
         private const val MAX_TOP_K = 64
         private const val MAX_NUM_IMAGES = 5
@@ -278,82 +275,25 @@ class GemmaEngine(private val context: Context) {
         explicitPath: String?,
         onProgress: ((Double) -> Unit)?,
     ): String {
-        if (!explicitPath.isNullOrBlank()) {
-            val explicit = File(explicitPath)
-            if (explicit.exists() && explicit.length() > 1_000_000L) {
+        val candidates = buildList {
+            if (!explicitPath.isNullOrBlank()) {
+                add(File(explicitPath))
+            }
+            add(File(context.filesDir, "models/$MODEL_FILE_NAME"))
+            add(File(context.getDir("flutter", Context.MODE_PRIVATE), "app_flutter/models/$MODEL_FILE_NAME"))
+        }
+
+        for (candidate in candidates) {
+            if (candidate.exists() && candidate.length() > 1_000_000L) {
                 onProgress?.invoke(1.0)
-                return explicit.absolutePath
+                Log.i(TAG, "Using model at ${candidate.absolutePath}")
+                return candidate.absolutePath
             }
         }
 
-        val destination = File(context.filesDir, "models/$MODEL_FILE_NAME")
-        if (destination.exists() && destination.length() > 1_000_000L) {
-            onProgress?.invoke(1.0)
-            return destination.absolutePath
-        }
-
-        destination.parentFile?.mkdirs()
-        copyAssetStreaming(FLUTTER_ASSET_PATH, destination, onProgress)
-        return destination.absolutePath
-    }
-
-    private fun copyAssetStreaming(
-        assetPath: String,
-        destination: File,
-        onProgress: ((Double) -> Unit)?,
-    ) {
-        Log.i(TAG, "Streaming model asset `$assetPath` -> ${destination.absolutePath}")
-
-        val temp = File(destination.absolutePath + ".tmp")
-        if (temp.exists()) {
-            temp.delete()
-        }
-
-        try {
-            context.assets.open(assetPath).use { input ->
-                val total = try {
-                    context.assets.openFd(assetPath).use { it.length }
-                } catch (_: Throwable) {
-                    -1L
-                }
-
-                FileOutputStream(temp).use { output ->
-                    val buffer = ByteArray(1024 * 1024)
-                    var copied = 0L
-                    var read: Int
-                    while (input.read(buffer).also { read = it } != -1) {
-                        output.write(buffer, 0, read)
-                        copied += read
-                        if (total > 0L) {
-                            onProgress?.invoke(
-                                (copied.toDouble() / total.toDouble()).coerceIn(0.0, 0.99),
-                            )
-                        }
-                    }
-                    output.flush()
-                }
-            }
-
-            if (destination.exists()) {
-                destination.delete()
-            }
-            if (!temp.renameTo(destination)) {
-                temp.copyTo(destination, overwrite = true)
-                temp.delete()
-            }
-
-            require(destination.length() > 1_000_000L) {
-                "Copied model is too small (${destination.length()} bytes). " +
-                    "Confirm assets/models/$MODEL_FILE_NAME is the full Gemma 3n file."
-            }
-        } catch (error: Throwable) {
-            temp.delete()
-            throw IllegalStateException(
-                "Failed to copy model from Flutter assets ($assetPath). " +
-                    "Ensure assets/models/$MODEL_FILE_NAME is bundled. Cause: ${error.message}",
-                error,
-            )
-        }
+        throw IllegalStateException(
+            "Model file not found. Download gemma.task first from Hugging Face.",
+        )
     }
 
     private fun closeInternal() {

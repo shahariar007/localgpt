@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
-import 'chat_page.dart';
 import 'gemma_service.dart';
+import 'model_setup_page.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -48,7 +48,7 @@ class LocalGptApp extends StatelessWidget {
           scrolledUnderElevation: 1,
         ),
       ),
-      home: ChatPage(gemmaService: gemmaService),
+      home: ModelSetupPage(gemmaService: gemmaService),
     );
   }
 }
