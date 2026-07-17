@@ -1,0 +1,25 @@
+name: localgpt
+description: Offline ChatGPT-style Flutter Android app powered by Google Gemma 3n via AI Edge LiteRT.
+publish_to: "none"
+
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.12.2
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  cupertino_icons: ^1.0.8
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+
+  assets:
+    - assets/models/gemma-3n-E2B-it-int4.task
