@@ -74,4 +74,5 @@ dependencies {
     // Provides BitmapImageBuilder / MPImage for Gemma 3n vision multimodal input.
     implementation("com.google.mediapipe:tasks-core:0.10.26")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("androidx.core:core-ktx:1.15.0")
 }

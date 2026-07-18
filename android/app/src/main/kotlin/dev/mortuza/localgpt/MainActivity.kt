@@ -7,41 +7,62 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 import java.util.concurrent.Executors
 
 /**
- * Flutter ↔ Kotlin bridge for on-device Gemma inference via [GemmaEngine].
+ * Flutter ↔ Kotlin bridge for Gemma inference and background model download.
  */
 class MainActivity : FlutterActivity() {
 
     companion object {
-        private const val METHOD_CHANNEL = "dev.mortuza.localgpt/gemma"
-        private const val EVENT_CHANNEL = "dev.mortuza.localgpt/gemma_progress"
+        private const val GEMMA_CHANNEL = "dev.mortuza.localgpt/gemma"
+        private const val GEMMA_PROGRESS_CHANNEL = "dev.mortuza.localgpt/gemma_progress"
+        private const val DOWNLOAD_CHANNEL = "dev.mortuza.localgpt/download"
+        private const val DOWNLOAD_PROGRESS_CHANNEL = "dev.mortuza.localgpt/download_progress"
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
 
     private lateinit var gemmaEngine: GemmaEngine
-    private var progressEvents: EventChannel.EventSink? = null
+    private var gemmaProgressEvents: EventChannel.EventSink? = null
+    private var downloadProgressEvents: EventChannel.EventSink? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
         gemmaEngine = GemmaEngine(applicationContext)
 
-        EventChannel(flutterEngine.dartExecutor.binaryMessenger, EVENT_CHANNEL)
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, GEMMA_PROGRESS_CHANNEL)
             .setStreamHandler(object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
-                    progressEvents = events
+                    gemmaProgressEvents = events
                 }
 
                 override fun onCancel(arguments: Any?) {
-                    progressEvents = null
+                    gemmaProgressEvents = null
                 }
             })
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, METHOD_CHANNEL)
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, DOWNLOAD_PROGRESS_CHANNEL)
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    downloadProgressEvents = events
+                    ModelDownloadHub.setListener { payload ->
+                        mainHandler.post {
+                            downloadProgressEvents?.success(payload)
+                        }
+                    }
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    downloadProgressEvents = null
+                    ModelDownloadHub.setListener(null)
+                }
+            })
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, GEMMA_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "initialize" -> handleInitialize(call, result)
@@ -52,6 +73,61 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, DOWNLOAD_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "startDownload" -> handleStartDownload(call, result)
+                    "cancelDownload" -> handleCancelDownload(result)
+                    "getStatus" -> result.success(ModelDownloadHub.snapshot())
+                    "isModelReady" -> handleIsModelReady(call, result)
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun handleStartDownload(call: MethodCall, result: MethodChannel.Result) {
+        val url = call.argument<String>("url") ?: ModelDownloadService.DEFAULT_URL
+        val destPath = call.argument<String>("destPath") ?: defaultModelPath()
+
+        try {
+            File(destPath).parentFile?.mkdirs()
+            ModelDownloadService.start(
+                context = applicationContext,
+                url = url,
+                destPath = destPath,
+            )
+            result.success(true)
+        } catch (error: Throwable) {
+            result.error(
+                "download_start_failed",
+                error.message ?: "Unable to start download service",
+                error.stackTraceToString(),
+            )
+        }
+    }
+
+    private fun handleCancelDownload(result: MethodChannel.Result) {
+        try {
+            ModelDownloadService.cancel(applicationContext)
+            result.success(true)
+        } catch (error: Throwable) {
+            result.error(
+                "download_cancel_failed",
+                error.message ?: "Unable to cancel download",
+                error.stackTraceToString(),
+            )
+        }
+    }
+
+    private fun handleIsModelReady(call: MethodCall, result: MethodChannel.Result) {
+        val destPath = call.argument<String>("destPath") ?: defaultModelPath()
+        val file = File(destPath)
+        result.success(file.exists() && file.length() > 1_000_000L)
+    }
+
+    private fun defaultModelPath(): String {
+        return File(filesDir, "models/gemma.task").absolutePath
     }
 
     private fun handleInitialize(call: MethodCall, result: MethodChannel.Result) {
@@ -61,7 +137,7 @@ class MainActivity : FlutterActivity() {
             try {
                 val resolved = gemmaEngine.initialize(modelPath) { progress ->
                     mainHandler.post {
-                        progressEvents?.success(progress)
+                        gemmaProgressEvents?.success(progress)
                     }
                 }
                 postSuccess(result, resolved)
@@ -149,6 +225,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        ModelDownloadHub.setListener(null)
         try {
             if (::gemmaEngine.isInitialized) {
                 gemmaEngine.close()
